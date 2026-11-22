@@ -457,13 +457,19 @@ final class LayoutTreeTests: XCTestCase {
 
     func testRenumberedSpaceTakesTheTreeWhoseSpaceIsGone() {
         let trees = ["A#538": stack([1, 2]), "A#8": stack([3]), "B#1": stack([4, 5])]
-        XCTAssertEqual(movedTree(showing: [1, 2], trees: trees, liveSpaces: [1405, 8, 1]), "A#538")
+        XCTAssertEqual(movedTree(showing: [1, 2], on: "A", trees: trees, liveSpaces: [1405, 8, 1]), "A#538")
+    }
+
+    func testRenumberedSpaceNeverTakesATreeFromAnotherMonitor() {
+        let trees = ["B#1406": stack([1, 2]), "A#1405": stack([3])]
+        XCTAssertNil(movedTree(showing: [2], on: "A", trees: trees, liveSpaces: [2030, 2029]))
+        XCTAssertEqual(movedTree(showing: [2, 3], on: "A", trees: trees, liveSpaces: [2030, 2029]), "A#1405")
     }
 
     func testLiveSpacesKeepTheirTrees() {
         let trees = ["A#538": stack([1, 2]), "B#1": stack([4, 5])]
-        XCTAssertNil(movedTree(showing: [4, 5], trees: trees, liveSpaces: [1405, 1]))
-        XCTAssertNil(movedTree(showing: [9], trees: trees, liveSpaces: [1405, 1]))
-        XCTAssertNil(movedTree(showing: [1, 2], trees: trees, liveSpaces: []))
+        XCTAssertNil(movedTree(showing: [4, 5], on: "B", trees: trees, liveSpaces: [1405, 1]))
+        XCTAssertNil(movedTree(showing: [9], on: "A", trees: trees, liveSpaces: [1405, 1]))
+        XCTAssertNil(movedTree(showing: [1, 2], on: "A", trees: trees, liveSpaces: []))
     }
 }

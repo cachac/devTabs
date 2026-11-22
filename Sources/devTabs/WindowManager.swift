@@ -54,6 +54,9 @@ final class WindowManager {
     private var asleep = false
     private var settling = false
     private var settleWork: DispatchWorkItem?
+    /// Las apps normales (con ventanas y en el Dock). Preguntarle a cada proceso de la Mac su tipo es lo que más cuesta de una
+    /// revisión, así que se arma de nuevo sólo cuando una app abre, cierra o se activa.
+    private var regularApps: [NSRunningApplication]?
 
     /// Una ventana que no está en pantalla pero sigue viva: minimizada, o de una app oculta con ⌘H.
     private static func isDormant(_ window: AXWindow) -> Bool {
@@ -107,6 +110,8 @@ final class WindowManager {
     // MARK: - Arranque
 
     func start() {
+        // Una app colgada no traba a devTabs más de 0,3 s por consulta: fijado en el elemento del sistema, vale para todos.
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.3)
         let workspace = NSWorkspace.shared.notificationCenter
         let refreshing: [Notification.Name] = [
             NSWorkspace.didLaunchApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification,
@@ -115,13 +120,18 @@ final class WindowManager {
         for name in refreshing {
             workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.scheduleRefresh() }
         }
+        workspace.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.regularApps = nil
+        }
         workspace.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
                 self?.observers[app.processIdentifier] = nil
             }
+            self?.regularApps = nil
             self?.scheduleRefresh()
         }
         workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.regularApps = nil   // una app que recién pasa a tener ventanas suele activarse
             self?.handleFocus()
             self?.scheduleRefresh()
         }
@@ -279,10 +289,11 @@ final class WindowManager {
         var alive: [WindowID: AXWindow] = [:]   // también las minimizadas y las de apps ocultas
         var visible: [String: [WindowID]] = [:]
         let me = getpid()
-        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && app.processIdentifier != me {
+        let apps = regularApps ?? NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != me }
+        regularApps = apps
+        for app in apps where !app.isTerminated {
             let pid = app.processIdentifier
             let appElement = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(appElement, 0.3)
             observe(pid: pid, app: appElement)
             for element in AX.windows(of: appElement) {
                 guard let id = AX.windowID(element) else { continue }
@@ -307,7 +318,7 @@ final class WindowManager {
         // stacks y acordeones.
         let liveSpaces = Spaces.liveSpaceIDs()
         for display in displays where !display.isFullscreen && trees[display.key]?.windows.isEmpty ?? true {
-            guard let old = movedTree(showing: Set(visible[display.key] ?? []), trees: trees, liveSpaces: liveSpaces),
+            guard let old = movedTree(showing: Set(visible[display.key] ?? []), on: display.uuid, trees: trees, liveSpaces: liveSpaces),
                   let tree = trees.removeValue(forKey: old) else { continue }
             trees[display.key] = tree
             for window in tree.windows { windowSpace[window] = display.key }
@@ -315,7 +326,12 @@ final class WindowManager {
         }
 
         let focused = focusedWindowID()
-        let existing = Self.existingWindowIDs()
+        var allWindows: Set<WindowID>?
+        func exists(_ window: WindowID) -> Bool {
+            let all = allWindows ?? Self.existingWindowIDs()
+            allWindows = all
+            return all.contains(window)
+        }
         var inserted: [WindowID] = []
         for display in displays where !display.isFullscreen {
             let tree = trees[display.key] ?? newTree(display.key)
@@ -324,7 +340,7 @@ final class WindowManager {
             for window in tree.windows where !hereSet.contains(window) {
                 if let ax = alive[window], Self.isDormant(ax) {
                     tree.setHidden(window, true)   // minimizada o de una app oculta: conserva su lugar
-                } else if existing.contains(window), Spaces.space(of: window) ?? display.spaceID == display.spaceID {
+                } else if exists(window), Spaces.space(of: window) ?? display.spaceID == display.spaceID {
                     continue   // sigue en este Space y todavía no está en pantalla (un cambio de Space a medias): se queda
                 } else {
                     tree.remove(window)
@@ -602,7 +618,6 @@ final class WindowManager {
         let app = NSWorkspace.shared.frontmostApplication
         if let app {
             let element = AXUIElementCreateApplication(app.processIdentifier)
-            AXUIElementSetMessagingTimeout(element, 0.3)
             if let window = AX.element(element, kAXFocusedWindowAttribute) ?? AX.element(element, kAXMainWindowAttribute),
                let id = AX.windowID(window) {
                 return id
