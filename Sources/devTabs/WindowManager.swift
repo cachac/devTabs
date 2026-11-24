@@ -57,6 +57,8 @@ final class WindowManager {
     /// Las apps normales (con ventanas y en el Dock). Preguntarle a cada proceso de la Mac su tipo es lo que más cuesta de una
     /// revisión, así que se arma de nuevo sólo cuando una app abre, cierra o se activa.
     private var regularApps: [NSRunningApplication]?
+    /// Desde cuándo una ventana de un árbol sigue en su Space pero fuera de pantalla.
+    private var offscreenSince: [WindowID: Date] = [:]
 
     /// Una ventana que no está en pantalla pero sigue viva: minimizada, o de una app oculta con ⌘H.
     private static func isDormant(_ window: AXWindow) -> Bool {
@@ -313,6 +315,8 @@ final class WindowManager {
         observedWindows.formIntersection(seen.keys)
         activity.formIntersection(alive.keys)
         placedAt = placedAt.filter { seen[$0.key] != nil }
+        for windows in visible.values { for window in windows { offscreenSince[window] = nil } }
+        let now = Date()
 
         // Un Space renumerado (al despertar, al reconectar un monitor) se queda con el árbol del Space que ya no existe, con sus
         // stacks y acordeones.
@@ -341,8 +345,14 @@ final class WindowManager {
                 if let ax = alive[window], Self.isDormant(ax) {
                     tree.setHidden(window, true)   // minimizada o de una app oculta: conserva su lugar
                 } else if exists(window), Spaces.space(of: window) ?? display.spaceID == display.spaceID {
-                    continue   // sigue en este Space y todavía no está en pantalla (un cambio de Space a medias): se queda
+                    // Sigue en este Space pero no está en pantalla. Por un instante es un cambio de Space a medias y se queda
+                    // como está; si dura, la app la cerró sin destruirla (Claude la guarda para reabrirla): se oculta y
+                    // conserva su lugar hasta que vuelva.
+                    let since = offscreenSince[window] ?? now
+                    offscreenSince[window] = since
+                    if now.timeIntervalSince(since) > 1.5 { tree.setHidden(window, true) }
                 } else {
+                    offscreenSince[window] = nil
                     tree.remove(window)
                     floating.remove(window)
                     if windowSpace[window] == display.key { windowSpace[window] = nil }
