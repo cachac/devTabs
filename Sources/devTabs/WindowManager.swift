@@ -650,8 +650,13 @@ final class WindowManager {
         activity.remove(window)
         AX.perform(ax.element, kAXRaiseAction)
         AX.set(ax.element, kAXMainAttribute, kCFBooleanTrue)
-        AX.set(AXUIElementCreateApplication(ax.pid), kAXFrontmostAttribute, kCFBooleanTrue)
-        NSRunningApplication(processIdentifier: ax.pid)?.activate()
+        // Sólo esa ventana: activar la app a secas puede traer otra suya que tape la pestaña activa de otro monitor.
+        if FrontWindow.focus(pid: ax.pid, window: window) {
+            AX.perform(ax.element, kAXRaiseAction)
+        } else {
+            AX.set(AXUIElementCreateApplication(ax.pid), kAXFrontmostAttribute, kCFBooleanTrue)
+            NSRunningApplication(processIdentifier: ax.pid)?.activate()
+        }
     }
 
     private func focusedContext() -> (window: WindowID, tree: LayoutTree, display: DisplaySpace)? {
