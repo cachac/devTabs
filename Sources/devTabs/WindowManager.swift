@@ -245,6 +245,11 @@ final class WindowManager {
         activity.insert(window)
     }
 
+    /// La ventana está en el Space que su monitor muestra ahora, según el servidor de ventanas y no según la última revisión.
+    private func isOnVisibleSpace(_ window: WindowID, _ key: String) -> Bool {
+        Spaces.current().contains { $0.key == key && (Spaces.space(of: window) ?? $0.spaceID) == $0.spaceID }
+    }
+
     private func isTiledAndVisible(_ window: WindowID, in key: String) -> Bool {
         guard let tree = trees[key] else { return false }
         return tree.contains(window) && !tree.hidden.contains(window) && !floating.contains(window)
@@ -269,8 +274,15 @@ final class WindowManager {
         apply()
     }
 
-    private func handleFocus() {
+    /// Al cambiar de Space, la app puede informar todavía su ventana del Space que se deja: activarla o subirla haría que macOS
+    /// vuelva a ese Space. Se ignora y se mira otra vez cuando el cambio terminó.
+    private func handleFocus(retry: Bool = true) {
         guard let window = focusedWindowID(), let key = windowSpace[window], let tree = trees[key] else { return }
+        guard isOnVisibleSpace(window, key) else {
+            Log.write("ignoro el foco de la ventana \(window): está en un Space que no se ve")
+            if retry { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.handleFocus(retry: false) } }
+            return
+        }
         lastFocused = window
         activity.remove(window)
         if let zoom = zoomed, zoom.key == key, zoom.window != window { endZoom() }
