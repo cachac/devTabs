@@ -30,12 +30,22 @@ enum Spaces {
         return list.first?.intValue
     }
 
-    /// Todos los Spaces que existen, en todos los monitores, o un conjunto vacío si no se pudo saber.
-    static func liveSpaceIDs() -> Set<Int> {
+    /// Todos los Spaces que existen, en todos los monitores, y los escritorios de cada monitor en el orden de Mission Control (sin
+    /// los de pantalla completa), con el monitor en mayúsculas. Vacíos si no se pudo saber.
+    static func managed() -> (live: Set<Int>, desktops: [String: [Int]]) {
         guard let mainConnection, let copyManagedDisplaySpaces,
-              let list = copyManagedDisplaySpaces(mainConnection())?.takeRetainedValue() as? [[String: Any]] else { return [] }
-        let spaces = list.flatMap { ($0["Spaces"] as? [[String: Any]]) ?? [] }
-        return Set(spaces.compactMap { ($0["ManagedSpaceID"] as? Int) ?? ($0["id64"] as? Int) })
+              let list = copyManagedDisplaySpaces(mainConnection())?.takeRetainedValue() as? [[String: Any]] else { return ([], [:]) }
+        var live = Set<Int>()
+        var desktops: [String: [Int]] = [:]
+        for display in list {
+            let ident = (display["Display Identifier"] as? String)?.uppercased() ?? "MAIN"
+            for space in (display["Spaces"] as? [[String: Any]]) ?? [] {
+                guard let id = (space["ManagedSpaceID"] as? Int) ?? (space["id64"] as? Int) else { continue }
+                live.insert(id)
+                if (space["type"] as? Int) != 4 { desktops[ident, default: []].append(id) }
+            }
+        }
+        return (live, desktops)
     }
 
     static func current() -> [DisplaySpace] {

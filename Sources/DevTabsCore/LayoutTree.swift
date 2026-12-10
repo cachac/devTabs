@@ -127,6 +127,23 @@ public final class LayoutTree {
         for tile in tiles where tile.windows.isEmpty { removeTile(tile) }
     }
 
+    /// Prepara un árbol guardado para las ventanas de ahora: las de `existing` quedan igual; cada una de `slots` pasa a ser su lugar
+    /// reservado, oculto hasta que llegue su ventana (`fill`) y sin cambiar la pestaña activa; las demás salen del árbol.
+    public func reserve(_ slots: [WindowID: WindowID], keeping existing: Set<WindowID>) {
+        for window in windows where !existing.contains(window) && slots[window] == nil { remove(window) }
+        for tile in tiles { tile.windows = tile.windows.map { slots[$0] ?? $0 } }
+        hidden = hidden.intersection(existing).union(slots.values.filter { contains($0) })
+    }
+
+    /// Una ventana nueva ocupa el lugar reservado `slot` y se muestra.
+    @discardableResult
+    public func fill(_ slot: WindowID, with window: WindowID) -> Bool {
+        guard !contains(window), let tile = tile(containing: slot), let index = tile.windows.firstIndex(of: slot) else { return false }
+        tile.windows[index] = window
+        hidden.remove(slot)
+        return true
+    }
+
     public var tiles: [TileNode] {
         var out: [TileNode] = []
         collect(root, into: &out)
