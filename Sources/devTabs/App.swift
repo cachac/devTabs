@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func buildMenu() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "rectangle.split.3x1", accessibilityDescription: "devTabs")
+        item.button?.image = Self.menuBarIcon()
         let menu = NSMenu()
         menu.addItem(withTitle: "Prender o apagar el tiling en este workspace", action: #selector(toggleTiling), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Reacomodar", action: #selector(reload), keyEquivalent: "").target = self
@@ -71,6 +71,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Salir de devTabs", action: #selector(quit), keyEquivalent: "q").target = self
         item.menu = menu
         statusItem = item
+    }
+
+    /// El acordeón de devTabs: la ventana del frente y dos franjas que asoman detrás.
+    private static func menuBarIcon() -> NSImage {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            NSColor.black.set()
+            NSBezierPath(roundedRect: NSRect(x: 1, y: 1.5, width: 10.5, height: 15), xRadius: 2.75, yRadius: 2.75).fill()
+            for (x, inset) in [(13.75, 1.5), (16.25, 3.0)] as [(CGFloat, CGFloat)] {
+                let strip = NSBezierPath()
+                strip.move(to: NSPoint(x: x, y: 2.25 + inset))
+                strip.line(to: NSPoint(x: x, y: 15.75 - inset))
+                strip.lineWidth = 1.5
+                strip.lineCapStyle = .round
+                strip.stroke()
+            }
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "devTabs"
+        return image
     }
 
     /// Lista de sólo lectura: elegir una fila no hace nada, sólo cierra el menú.
