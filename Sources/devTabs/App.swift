@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import ServiceManagement
 
 enum Log {
     private static let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/devTabs.log")
@@ -20,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let wm = WindowManager()
     private var statusItem: NSStatusItem?
     private var trustTimer: Timer?
+    private var loginItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         WindowManager.shared = wm
@@ -62,6 +64,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Separación entre ventanas", action: nil, keyEquivalent: "").submenu = gaps
         menu.addItem(withTitle: "Atajos", action: nil, keyEquivalent: "").submenu = shortcutsMenu()
         menu.addItem(.separator())
+        let login = menu.addItem(withTitle: "Abrir al iniciar sesión", action: #selector(toggleLoginItem), keyEquivalent: "")
+        login.target = self
+        loginItem = login
+        menu.delegate = self
         menu.addItem(withTitle: "Salir de devTabs", action: #selector(quit), keyEquivalent: "q").target = self
         item.menu = menu
         statusItem = item
@@ -104,7 +110,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sender.menu?.items.forEach { $0.state = $0 === sender ? .on : .off }
     }
 
+    /// Agrega o saca devTabs de los ítems de inicio de sesión de macOS.
+    @objc private func toggleLoginItem() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled {
+                try service.unregister()
+                Log.write("devTabs ya no se abre al iniciar sesión")
+            } else {
+                try service.register()
+                Log.write("devTabs se abre al iniciar sesión")
+            }
+        } catch {
+            Log.write("no pude cambiar el inicio de sesión: \(error.localizedDescription)")
+        }
+        if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    }
+
     @objc private func toggleTiling() { wm.toggleTiling() }
     @objc private func reload() { wm.refresh() }
     @objc private func quit() { NSApp.terminate(nil) }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    /// El ítem de inicio de sesión también se cambia desde Ajustes del Sistema: se relee al abrir el menú.
+    func menuWillOpen(_ menu: NSMenu) {
+        loginItem?.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
 }
