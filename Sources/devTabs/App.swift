@@ -38,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         wm.stop()
+        Log.write("devTabs cerrado")
     }
 
     private func begin() {
