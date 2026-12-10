@@ -107,28 +107,45 @@ final class LayoutTreeTests: XCTestCase {
         XCTAssertEqual(frames(tree)[2], content)
     }
 
-    func testAccordionCascadesTheTabsWithTheSameWidth() {
+    func testAccordionCascadesTheTabsWithTheSameWidthShowingAQuarterOfEachBackWindow() {
         let tree = stack([1, 2, 3])
-        tree.toggleAccordion(3)
+        tree.toggleAccordion(3, area: area, config: config)
         let f = frames(tree)
-        XCTAssertEqual(f[1], CGRect(x: 0, y: 28, width: 1540, height: 972))
-        XCTAssertEqual(f[2], CGRect(x: 30, y: 28, width: 1540, height: 972))
-        XCTAssertEqual(f[3], CGRect(x: 60, y: 28, width: 1540, height: 972))
+        // 1600 / (3 + 3) ≈ 267: cada una asoma 267 de sus 1066 de ancho.
+        XCTAssertEqual(f[1], CGRect(x: 0, y: 28, width: 1066, height: 972))
+        XCTAssertEqual(f[2], CGRect(x: 267, y: 28, width: 1066, height: 972))
+        XCTAssertEqual(f[3], CGRect(x: 534, y: 28, width: 1066, height: 972))
+    }
+
+    func testTurningTheAccordionOnAgainStartsOverAtAQuarter() {
+        let tree = stack([1, 2])
+        tree.toggleAccordion(2, area: area, config: config)
+        tree.adjustPeek(2, toFit: CGRect(x: 400, y: 28, width: 1200, height: 972), area: area, config: config)
+        tree.toggleAccordion(2, area: area, config: config)
+        XCTAssertEqual(tree.tile(containing: 2)?.mode, .tabs)
+        tree.toggleAccordion(2, area: area, config: config)
+        XCTAssertEqual(frames(tree)[2], CGRect(x: 320, y: 28, width: 1280, height: 972))
+    }
+
+    func testAnAccordionWithOneWindowKeepsItsStrip() {
+        let tree = stack([1])
+        tree.toggleAccordion(1, area: area, config: config)
+        XCTAssertNil(tree.tile(containing: 1)?.peek)
     }
 
     func testChangingTheActiveTabDoesNotResizeAnyWindow() {
         let tree = stack([1, 2])
-        tree.toggleAccordion(2)
+        tree.toggleAccordion(2, area: area, config: config)
         let before = frames(tree)
         XCTAssertEqual(tree.step(2, forward: false), 1)
         XCTAssertEqual(frames(tree), before)
-        XCTAssertEqual(before[1], CGRect(x: 0, y: 28, width: 1570, height: 972))
-        XCTAssertEqual(before[2], CGRect(x: 30, y: 28, width: 1570, height: 972))
+        XCTAssertEqual(before[1], CGRect(x: 0, y: 28, width: 1280, height: 972))
+        XCTAssertEqual(before[2], CGRect(x: 320, y: 28, width: 1280, height: 972))
     }
 
     func testDraggingTheLeftEdgeSetsHowMuchOfTheBackWindowShows() {
         let tree = stack([1, 2])
-        tree.toggleAccordion(2)
+        tree.toggleAccordion(2, area: area, config: config)
         XCTAssertEqual(tree.adjustPeek(2, toFit: CGRect(x: 400, y: 28, width: 1200, height: 972), area: area, config: config), 400)
         let f = frames(tree)
         XCTAssertEqual(f[2], CGRect(x: 400, y: 28, width: 1200, height: 972))
@@ -138,7 +155,7 @@ final class LayoutTreeTests: XCTestCase {
 
     func testDraggingTheRightEdgeOfTheFirstTabWorksToo() {
         let tree = stack([1, 2])
-        tree.toggleAccordion(2)
+        tree.toggleAccordion(2, area: area, config: config)
         tree.activate(1)
         XCTAssertEqual(tree.adjustPeek(1, toFit: CGRect(x: 0, y: 28, width: 1000, height: 972), area: area, config: config), 600)
         XCTAssertEqual(frames(tree)[2], CGRect(x: 600, y: 28, width: 1000, height: 972))
@@ -146,7 +163,7 @@ final class LayoutTreeTests: XCTestCase {
 
     func testTheBackWindowNeverShowsMoreThanTheFrontOne() {
         let tree = stack([1, 2])
-        tree.toggleAccordion(2)
+        tree.toggleAccordion(2, area: area, config: config)
         tree.adjustPeek(2, toFit: CGRect(x: 1550, y: 28, width: 50, height: 972), area: area, config: config)
         XCTAssertEqual(frames(tree)[2], CGRect(x: 800, y: 28, width: 800, height: 972))
         XCTAssertEqual(frames(tree)[1], CGRect(x: 0, y: 28, width: 800, height: 972))
@@ -155,7 +172,7 @@ final class LayoutTreeTests: XCTestCase {
     func testAMiddleTabMovesEveryStrip() {
         let tree = stack([1, 2, 3])
         tree.cycle(3, forward: false)
-        tree.toggleAccordion(2)
+        tree.toggleAccordion(2, area: area, config: config)
         tree.adjustPeek(2, toFit: CGRect(x: 300, y: 28, width: 1000, height: 972), area: area, config: config)
         let f = frames(tree)
         XCTAssertEqual(f[1], CGRect(x: 0, y: 28, width: 1000, height: 972))
@@ -205,7 +222,7 @@ final class LayoutTreeTests: XCTestCase {
         let tree = stack([1, 2])
         let dragged = CGRect(x: 400, y: 28, width: 1200, height: 972)
         XCTAssertNil(tree.adjustPeek(2, toFit: dragged, area: area, config: config))
-        tree.toggleAccordion(2)
+        tree.toggleAccordion(2, area: area, config: config)
         XCTAssertNil(tree.adjustPeek(1, toFit: dragged, area: area, config: config))
     }
 
@@ -250,10 +267,10 @@ final class LayoutTreeTests: XCTestCase {
         insert(tree, 3, focused: 2)
         tree.move(3, .right, area: area, config: config)
         // Stack [1, 2] a la izquierda con 2 activa (asoma 1 a la izquierda) y la ventana 3 a la derecha.
-        tree.toggleAccordion(2)
-        XCTAssertEqual(frames(tree)[2], CGRect(x: 30, y: 28, width: 770, height: 972))
+        tree.toggleAccordion(2, area: area, config: config)
+        XCTAssertEqual(frames(tree)[2], CGRect(x: 160, y: 28, width: 640, height: 972))
         // El borde derecho de 2 no tiene pestañas detrás: arrastrarlo corre la división con la ventana 3.
-        let dragged = CGRect(x: 30, y: 28, width: 970, height: 972)
+        let dragged = CGRect(x: 160, y: 28, width: 840, height: 972)
         XCTAssertNil(tree.adjustPeek(2, toFit: dragged, area: area, config: config))
         XCTAssertTrue(tree.resizeTile(2, to: dragged, area: area, config: config))
         XCTAssertEqual(frames(tree)[2], dragged)
@@ -268,7 +285,7 @@ final class LayoutTreeTests: XCTestCase {
         insert(tree, 4, focused: 2)
         tree.toggleStack(2, area: area, config: config)
         insert(tree, 3, focused: 2)
-        tree.toggleAccordion(3)
+        tree.toggleAccordion(3, area: area, config: config)
         tree.adjustPeek(3, toFit: CGRect(x: 1000, y: 28, width: 600, height: 472), area: area, config: config)
         tree.adjustRatio(1, by: 0.1)
         tree.setHidden(4, true)

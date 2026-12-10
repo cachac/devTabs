@@ -574,7 +574,7 @@ final class WindowManager {
     func toggleAccordion() {
         guard let context = focusedContext() else { return }
         zoomed = nil
-        context.tree.toggleAccordion(context.window)
+        context.tree.toggleAccordion(context.window, area: context.display.area, config: config)
         apply()
     }
 

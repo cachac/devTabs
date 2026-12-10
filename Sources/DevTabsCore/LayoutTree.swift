@@ -361,9 +361,19 @@ public final class LayoutTree {
         return true
     }
 
-    public func toggleAccordion(_ window: WindowID) {
+    /// Al pasar a acordeón, cada ventana de atrás arranca mostrando un cuarto de su ancho, aunque antes se haya arrastrado
+    /// otra franja. Con una sola ventana a la vista no hay qué mostrar y la franja queda como estaba.
+    public func toggleAccordion(_ window: WindowID, area: CGRect, config: Config) {
         guard let tile = tile(containing: window), tile.isStack else { return }
-        tile.mode = tile.mode == .tabs ? .accordion : .tabs
+        guard tile.mode == .tabs else {
+            tile.mode = .tabs
+            return
+        }
+        tile.mode = .accordion
+        let count = visible(tile).windows.count
+        guard count > 1, let width = layout(in: area, config: config).first(where: { $0.tile === tile })?.rect.width else { return }
+        // Con franja f y ventanas de ancho a = ancho − (n − 1)·f, que asome un cuarto (f = a / 4) da f = ancho / (n + 3).
+        tile.peek = (width / CGFloat(count + 3)).rounded()
     }
 
     public func toggleOrientation(_ window: WindowID) {
