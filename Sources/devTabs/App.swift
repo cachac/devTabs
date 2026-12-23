@@ -1,11 +1,13 @@
 import AppKit
 import ApplicationServices
+import DevTabsCore
 import ServiceManagement
 
 enum Log {
     private static let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/devTabs.log")
 
     static func write(_ message: String) {
+        Journal.write(ActivityEvent(time: Date(), action: "log", source: .devTabs, detail: ["mensaje": message]))
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
         if let handle = try? FileHandle(forWritingTo: url) {
             handle.seekToEndOfFile()
@@ -41,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         wm.stop()
         Log.write("devTabs cerrado")
+        Journal.flush()
     }
 
     private func begin() {
@@ -67,6 +70,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let login = menu.addItem(withTitle: "Abrir al iniciar sesión", action: #selector(toggleLoginItem), keyEquivalent: "")
         login.target = self
         loginItem = login
+        let journal = menu.addItem(withTitle: "Registrar actividad", action: #selector(toggleJournal(_:)), keyEquivalent: "")
+        journal.target = self
+        journal.state = Journal.enabled ? .on : .off
         menu.delegate = self
         menu.addItem(withTitle: "Salir de devTabs", action: #selector(quit), keyEquivalent: "q").target = self
         item.menu = menu
@@ -126,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func readOnly() {}
 
     @objc private func chooseGap(_ sender: NSMenuItem) {
-        wm.setGap(CGFloat(sender.tag))
+        wm.record("separación", .menu, detail: ["px": "\(sender.tag)"]) { wm.setGap(CGFloat(sender.tag)) }
         sender.menu?.items.forEach { $0.state = $0 === sender ? .on : .off }
     }
 
@@ -147,8 +153,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
 
-    @objc private func toggleTiling() { wm.toggleTiling() }
-    @objc private func reload() { wm.refresh() }
+    /// Prende o apaga la bitácora. Las dos cosas quedan anotadas en ella, para que un hueco no parezca falta de uso.
+    @objc private func toggleJournal(_ sender: NSMenuItem) {
+        if Journal.enabled { wm.recordState("bitácora apagada", .menu) }
+        Journal.enabled.toggle()
+        if Journal.enabled { wm.recordState("bitácora prendida", .menu) }
+        sender.state = Journal.enabled ? .on : .off
+    }
+
+    @objc private func toggleTiling() { wm.record("tiling", .menu) { wm.toggleTiling() } }
+    @objc private func reload() { wm.record("reacomodar", .menu) { wm.refresh() } }
     @objc private func quit() { NSApp.terminate(nil) }
 }
 

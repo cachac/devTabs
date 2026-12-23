@@ -72,19 +72,22 @@ enum Keys {
             }
             hotkeys.register(keyCode: key.code, modifiers: base | (key.shift ? shiftKey : 0), action)
         }
+        func command(_ action: String, _ detail: [String: String] = [:], _ body: () -> Void) {
+            wm.record(action, .shortcut, window: wm.focusedWindowID(), detail: detail, body)
+        }
         let arrows: [(Int, Direction)] = [(kVK_LeftArrow, .left), (kVK_DownArrow, .down), (kVK_UpArrow, .up), (kVK_RightArrow, .right)]
         for (code, direction) in arrows {
-            hotkeys.register(keyCode: code, modifiers: base) { wm.focus(direction) }
-            hotkeys.register(keyCode: code, modifiers: base | shiftKey) { wm.move(direction) }
+            hotkeys.register(keyCode: code, modifiers: base) { command("enfocar", ["dirección": "\(direction)"]) { wm.focus(direction) } }
+            hotkeys.register(keyCode: code, modifiers: base | shiftKey) { command("mover", ["dirección": "\(direction)"]) { wm.move(direction) } }
         }
-        bind("s") { wm.toggleStack() }
-        bind("a") { wm.toggleAccordion() }
-        bind("o") { wm.toggleOrientation() }
-        bind("g") { wm.toggleFloat() }
-        bind("z") { wm.toggleZoom() }
-        bind("y") { wm.toggleTiling() }
-        bind("+") { wm.resize(by: 0.05) }
-        bind("-") { wm.resize(by: -0.05) }
+        bind("s") { command("stack") { wm.toggleStack() } }
+        bind("a") { command("acordeón") { wm.toggleAccordion() } }
+        bind("o") { command("orientación") { wm.toggleOrientation() } }
+        bind("g") { command("flotar") { wm.toggleFloat() } }
+        bind("z") { command("zoom") { wm.toggleZoom() } }
+        bind("y") { command("tiling") { wm.toggleTiling() } }
+        bind("+") { command("tamaño", ["cambio": "0.05"]) { wm.resize(by: 0.05) } }
+        bind("-") { command("tamaño", ["cambio": "-0.05"]) { wm.resize(by: -0.05) } }
     }
 
     /// Las teclas del teclado numérico no cuentan: `+` y `-` tienen que ser los de la parte principal.

@@ -42,6 +42,8 @@ final class WindowManager {
     private var placedAt: [WindowID: Date] = [:]
     /// La ventana que el usuario está moviendo o redimensionando; mientras tanto no se acomoda ninguna.
     private var dragging: WindowID?
+    /// Si no había un botón apretado, la movió su app u otra herramienta.
+    private var draggedByMouse = false
     /// Lo último que se guardó en disco, para no escribir si nada cambió.
     private var lastSaved: Data?
     /// Ventanas que el usuario volvió a acomodar con G: no pasan a flotar solas aunque no llenen su lugar.
@@ -85,6 +87,76 @@ final class WindowManager {
     private static func isDormant(_ window: AXWindow) -> Bool {
         guard let app = NSRunningApplication(processIdentifier: window.pid), !app.isTerminated else { return false }
         return app.isHidden || AX.bool(window.element, kAXMinimizedAttribute)
+    }
+
+    // MARK: - Bitácora de actividad
+
+    /// Dentro de una acción que ya se está anotando, lo que provoca queda en esa misma línea.
+    private var recording = false
+
+    /// Hace `body` y lo anota con lo que cambió en los workspaces. Con `onlyIfChanged`, sólo si cambió algo.
+    func record(_ action: String, _ source: ActivitySource, window: @autoclosure () -> WindowID? = nil, detail: [String: String] = [:],
+                onlyIfChanged: Bool = false, _ body: () -> Void) {
+        guard Journal.enabled, !recording else { return body() }
+        recording = true
+        defer { recording = false }
+        var event = ActivityEvent(time: Date(), action: action, source: source, detail: detail)
+        let target = window()
+        event.window = target.map { described($0, identities) }
+        let before = layoutState()
+        let identitiesBefore = identities   // al guardar se olvidan las de las ventanas que se fueron
+        body()
+        let after = layoutState()
+        let changes = layoutChanges(from: before.layouts, to: after.layouts)
+        guard !onlyIfChanged || !changes.isEmpty else { return }
+        func list(_ windows: Set<WindowID>, _ names: [WindowID: WindowIdentity]) -> [ActivityEvent.Window]? {
+            windows.isEmpty ? nil : windows.sorted().map { described($0, names) }
+        }
+        event.changes = changes.isEmpty ? nil : changes
+        event.appeared = list(after.windows.subtracting(before.windows), identities)
+        event.gone = list(before.windows.subtracting(after.windows), identitiesBefore)
+        event.workspace = target.flatMap { windowSpace[$0] }.map(workspaceName)
+        event.focused = lastFocused
+        Journal.write(event)
+    }
+
+    /// Anota la distribución entera: el punto de partida para leer los cambios que siguen.
+    func recordState(_ action: String, _ source: ActivitySource) {
+        guard Journal.enabled else { return }
+        let state = layoutState()
+        var event = ActivityEvent(time: Date(), action: action, source: source)
+        event.changes = layoutChanges(from: [:], to: state.layouts)
+        event.appeared = state.windows.sorted().map { described($0, identities) }
+        event.focused = lastFocused
+        Journal.write(event)
+    }
+
+    /// La distribución de cada workspace y las ventanas que tienen, sin los lugares reservados.
+    private func layoutState() -> (layouts: [String: String], windows: Set<WindowID>) {
+        var layouts: [String: String] = [:]
+        for (key, tree) in trees.sorted(by: { $0.key < $1.key }) where !tree.windows.isEmpty {
+            layouts[workspaceName(key), default: ""] += tree.summary
+        }
+        if !floating.isEmpty { layouts["flotantes"] = floating.sorted().map(String.init).joined(separator: " ") }
+        let windows = Set(trees.values.flatMap(\.windows)).union(floating)
+        return (layouts, windows.filter { $0 < Self.firstSlot })
+    }
+
+    /// "<monitor>/<escritorio>", contando desde 1: a diferencia del número de Space, es el mismo después de un reinicio.
+    private func workspaceName(_ key: String) -> String {
+        guard let ordinal = desktopOrdinals[key] else { return key }
+        return "\(key.prefix(8))/\(ordinal + 1)"
+    }
+
+    private func described(_ window: WindowID, _ names: [WindowID: WindowIdentity]) -> ActivityEvent.Window {
+        let live = known[window].flatMap { AX.string($0.element, kAXTitleAttribute) }
+        let app = names[window]?.bundleID ?? known[window].flatMap { NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier }
+        return ActivityEvent.Window(id: window, app: app ?? "", title: live ?? names[window]?.title ?? "")
+    }
+
+    private func recordApp(_ action: String, _ note: Notification) {
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication, app.activationPolicy == .regular else { return }
+        Journal.write(ActivityEvent(time: Date(), action: action, source: .system, detail: ["app": app.bundleIdentifier ?? app.localizedName ?? ""]))
     }
 
     // MARK: - Guardar y recuperar
@@ -227,6 +299,11 @@ final class WindowManager {
             filledFloating += 1
         }
         unplaced.remove(window)
+        var event = ActivityEvent(time: Date(), action: "restaurar", source: .devTabs,
+                                  detail: ["título guardado": target.identity.title, "apareció en": workspaceName(key)])
+        event.window = described(window, identities)
+        event.workspace = target.key.map(workspaceName) ?? "flotantes"
+        Journal.write(event)
         slots[slot] = nil
         identities[slot] = nil
         filledSlots += 1
@@ -275,6 +352,12 @@ final class WindowManager {
     private func expireSlots() {
         guard let deadline = restoreDeadline, Date() > deadline, !slots.isEmpty else { return }
         if lastRestoredWindow == nil { lastRestoredWindow = Self.existingWindowIDs().max() ?? 0 }
+        for window in unplaced.sorted() {
+            var event = ActivityEvent(time: Date(), action: "sin lugar guardado", source: .devTabs)
+            event.window = described(window, identities)
+            event.workspace = windowSpace[window].map(workspaceName)
+            Journal.write(event)
+        }
         unplaced.removeAll()
         let waiting = appsWithUnseenWindows(upTo: lastRestoredWindow ?? 0)
         var dropped = 0
@@ -354,7 +437,13 @@ final class WindowManager {
         for name in refreshing {
             workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.scheduleRefresh() }
         }
-        workspace.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+        workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, Journal.enabled else { return }
+            let visible = Spaces.current().map { self.workspaceName($0.key) }.joined(separator: " ")
+            Journal.write(ActivityEvent(time: Date(), action: "cambio de escritorio", source: .system, detail: ["a la vista": visible]))
+        }
+        workspace.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            self?.recordApp("app abierta", note)
             self?.regularApps = nil
             self?.lastAppLaunch = Date()
         }
@@ -365,6 +454,7 @@ final class WindowManager {
             if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
                 self?.observers[app.processIdentifier] = nil
             }
+            self?.recordApp("app cerrada", note)
             self?.regularApps = nil
             self?.scheduleRefresh()
         }
@@ -385,6 +475,7 @@ final class WindowManager {
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.refresh() }
         restore()
         refresh()
+        recordState("inicio", .devTabs)
         Log.write("devTabs iniciado con \(known.count) ventanas en \(displays.count) monitores")
     }
 
@@ -418,6 +509,7 @@ final class WindowManager {
         guard let window = AX.windowID(element) else { return }
         if let placed = placedAt[window], Date().timeIntervalSince(placed) < 0.5 { return }
         let first = dragging == nil
+        if first { draggedByMouse = NSEvent.pressedMouseButtons != 0 }
         dragging = window
         if first { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.finishDrag() } }
     }
@@ -431,6 +523,13 @@ final class WindowManager {
             return
         }
         dragging = nil
+        let frame = known[window].flatMap { AX.frame($0.element) }.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" }
+        record("mover o cambiar tamaño", draggedByMouse ? .mouse : .system, window: window, detail: frame.map { ["quedó en": $0] } ?? [:]) {
+            settleDrag(window)
+        }
+    }
+
+    private func settleDrag(_ window: WindowID) {
         if zoomed?.window != window, let key = windowSpace[window], let tree = trees[key], let display = displays.first(where: { $0.key == key }),
            let ax = known[window], let frame = AX.frame(ax.element) {
             if let peek = tree.adjustPeek(window, toFit: frame, area: display.area, config: config) {
@@ -444,6 +543,7 @@ final class WindowManager {
 
     /// Frena la lectura de ventanas; al despertar o tras un cambio de monitores, la retoma cuando pasan 3 s sin otro cambio.
     private func settle(asleep: Bool?) {
+        Journal.write(ActivityEvent(time: Date(), action: asleep.map { $0 ? "dormir" : "despertar" } ?? "cambio de monitores", source: .system))
         if let asleep { self.asleep = asleep }
         settling = true
         settleWork?.cancel()
@@ -520,13 +620,15 @@ final class WindowManager {
             if retry { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.handleFocus(retry: false) } }
             return
         }
-        lastFocused = window
-        activity.remove(window)
-        if let zoom = zoomed, zoom.key == key, zoom.window != window { endZoom() }
-        if tree.activate(window) {
-            apply()
-            restack(window)
-            if let ax = known[window] { AX.perform(ax.element, kAXRaiseAction) }
+        record("foco", .system, window: window, onlyIfChanged: lastFocused == window) {
+            lastFocused = window
+            activity.remove(window)
+            if let zoom = zoomed, zoom.key == key, zoom.window != window { endZoom() }
+            if tree.activate(window) {
+                apply()
+                restack(window)
+                if let ax = known[window] { AX.perform(ax.element, kAXRaiseAction) }
+            }
         }
     }
 
@@ -534,6 +636,10 @@ final class WindowManager {
 
     func refresh() {
         guard !settling else { return }
+        record("revisión", .system, onlyIfChanged: true) { readWindows() }
+    }
+
+    private func readWindows() {
         displays = Spaces.current()
         let onScreen = Self.onScreenWindowIDs()
         var seen: [WindowID: AXWindow] = [:]
@@ -659,6 +765,10 @@ final class WindowManager {
     /// layout y flota centrada. Las que no llegan a achicarse (tamaño mínimo) siguen acomodadas. Si el usuario la vuelve a
     /// acomodar con G, se respeta.
     private func floatFixedSize(_ windows: [WindowID]) {
+        record("flotar por tamaño fijo", .devTabs, onlyIfChanged: true) { floatIfFixed(windows) }
+    }
+
+    private func floatIfFixed(_ windows: [WindowID]) {
         var changed = false
         for window in windows where !tiledByUser.contains(window) {
             guard let key = windowSpace[window], let tree = trees[key], tree.enabled, !tree.hidden.contains(window),
@@ -729,8 +839,12 @@ final class WindowManager {
 
     private func makeBar(_ id: ObjectIdentifier) -> TabBarPanel {
         let panel = TabBarPanel()
-        panel.bar.onClick = { [weak self] window in self?.selectTab(window) }
-        panel.bar.onReorder = { [weak self] window, index in self?.reorderTab(window, to: index) }
+        panel.bar.onClick = { [weak self] window in
+            self?.record("elegir pestaña", .mouse, window: window) { self?.selectTab(window) }
+        }
+        panel.bar.onReorder = { [weak self] window, index in
+            self?.record("reordenar pestaña", .mouse, window: window, detail: ["a": "\(index)"]) { self?.reorderTab(window, to: index) }
+        }
         bars[id] = panel
         return panel
     }

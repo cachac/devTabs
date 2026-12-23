@@ -36,7 +36,16 @@ Al despertar la Mac o reconectar un monitor, cada workspace conserva sus stacks 
 
 ## Menú
 
-En el ícono de la barra de menú: prender o apagar el tiling, reacomodar, separación entre ventanas, la lista de atajos, abrir al iniciar sesión y salir.
+En el ícono de la barra de menú: prender o apagar el tiling, reacomodar, separación entre ventanas, la lista de atajos, abrir al iniciar sesión, registrar actividad y salir.
+
+## Bitácora de actividad
+
+Con «Registrar actividad» prendido (viene así), devTabs anota cada acción en `~/Library/Logs/devTabs/actividad-<día>.jsonl`: qué pasó, quién lo originó (atajo, mouse, menú, macOS o devTabs), la ventana y cómo cambió la distribución. Incluye títulos de ventanas, también los de ventanas privadas. No sale de la Mac y se borra a los 14 días.
+
+```sh
+scripts/analizar-actividad.py            # los últimos 7 días
+scripts/analizar-actividad.py --dias 1
+```
 
 ## Instalar
 
