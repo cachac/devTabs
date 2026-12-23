@@ -13,7 +13,7 @@ Tiling para macOS con pestañas al estilo de Pop!_OS y modo acordeón.
 | `Control + Comando + O` | Cambiar la orientación de la división |
 | `Control + Comando + +` / `-` | Agrandar o achicar el hueco |
 | `Control + Comando + G` | Hacer flotar la ventana (centrada y adelante), o devolverla a su lugar. Las de tamaño fijo, como Ajustes del Sistema, flotan solas |
-| `Control + Comando + Y` | Prender o apagar el tiling del workspace actual |
+| `Control + Comando + Y` | Prender o apagar el tiling del workspace actual. Al prenderlo, avisa si hay ventanas flotando, que no se acomodan |
 | `Control + Comando + Z` | Zoom temporal: la ventana ocupa todo el monitor; otra vez, vuelve a su lugar |
 
 Un punto naranja en una pestaña de atrás avisa que su ventana cambió de título (por ejemplo, terminó una tarea) desde la última vez que la miraste.

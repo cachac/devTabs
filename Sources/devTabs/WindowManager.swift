@@ -1114,6 +1114,16 @@ final class WindowManager {
         tree.enabled.toggle()
         Log.write("tiling \(tree.enabled ? "prendido" : "apagado") en \(display.key)")
         tree.enabled ? refresh() : apply()
+        tree.enabled ? noticeFloating(on: display) : Notice.close()
+    }
+
+    /// Las flotantes no se acomodan y nada en pantalla las distingue: sin este aviso, prender el tiling parece no hacer nada.
+    private func noticeFloating(on display: DisplaySpace) {
+        let apps = floating.sorted().compactMap { window -> String? in
+            guard let ax = known[window], let frame = AX.frame(ax.element), self.display(containing: frame)?.key == display.key else { return nil }
+            return NSRunningApplication(processIdentifier: ax.pid)?.localizedName
+        }
+        if let text = floatingNotice(apps: apps) { Notice.show(text, in: Spaces.flip(display.area)) }
     }
 
     // MARK: - Foco
