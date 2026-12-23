@@ -42,6 +42,9 @@ final class WindowManager {
     private var placedAt: [WindowID: Date] = [:]
     /// La ventana que el usuario está moviendo o redimensionando; mientras tanto no se acomoda ninguna.
     private var dragging: WindowID?
+    /// Dónde está cada ventana que devTabs no acomoda, y dónde va la de cada lugar reservado.
+    private var places: [WindowID: FreePlace] = [:]
+    private var settledAt = Date.distantPast
     /// Si no había un botón apretado, la movió su app u otra herramienta.
     private var draggedByMouse = false
     /// Lo último que se guardó en disco, para no escribir si nada cambió.
@@ -175,6 +178,7 @@ final class WindowManager {
     private struct SavedWindow: Codable {
         var id: WindowID
         var identity: WindowIdentity
+        var place: FreePlace?
     }
 
     private static let stateURL = FileManager.default.homeDirectoryForCurrentUser
@@ -209,6 +213,17 @@ final class WindowManager {
         let existing = Set(owners.keys)
         let saved = Dictionary((state.windows ?? []).map { ($0.id, $0.identity) }, uniquingKeysWith: { first, _ in first })
         let desktops = Spaces.managed().desktops
+        let savedPlaces = Dictionary((state.windows ?? []).compactMap { window in window.place.map { (window.id, $0) } },
+                                     uniquingKeysWith: { first, _ in first })
+        func place(of window: WindowID) -> FreePlace? {
+            guard var place = savedPlaces[window] else { return nil }
+            if !sameSession {
+                guard let ordinal = state.desktops?[place.workspace],
+                      let key = remappedKey(place.workspace, ordinal: ordinal, desktops: desktops) else { return nil }
+                place.workspace = key
+            }
+            return place
+        }
         // Una ventana que no se guardó con su app (archivo de una versión anterior) se reconoce por su dueño, sin título.
         func identity(of window: WindowID) -> WindowIdentity? {
             saved[window] ?? owners[window].flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
@@ -222,6 +237,7 @@ final class WindowManager {
             next += 1
             slots[slot] = Slot(identity: identity, key: key)
             identities[slot] = identity
+            places[slot] = place(of: window)
             return slot
         }
         for oldKey in state.trees.keys.sorted() {
@@ -243,12 +259,14 @@ final class WindowManager {
             for window in tree.windows where existing.contains(window) {
                 windowSpace[window] = key
                 identities[window] = identity(of: window)
+                places[window] = place(of: window)
             }
         }
         for window in state.floating {
             if existing.contains(window) {
                 floating.insert(window)
                 identities[window] = identity(of: window)
+                places[window] = place(of: window)
             } else {
                 _ = reserve(window, key: nil)
             }
@@ -298,6 +316,19 @@ final class WindowManager {
             floating.insert(window)
             filledFloating += 1
         }
+        if let place = places.removeValue(forKey: slot), isFree(window) {
+            // Una flotante no pertenece a un workspace: se la lleva al suyo sólo si el título confirma que es la misma.
+            let sameTitle = !identity.title.isEmpty && identity.title == target.identity.title
+            if target.key != nil || place.workspace == key || (restoring && sameTitle && send(window, to: place.workspace)) {
+                places[window] = place
+                putBack(window)
+                // Muchas apps terminan de ubicar su ventana un momento después de mostrarla.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                    if self?.places[window]?.frame == place.frame { self?.putBack(window) }
+                }
+                returned.insert(place.workspace)
+            }
+        }
         unplaced.remove(window)
         var event = ActivityEvent(time: Date(), action: "restaurar", source: .devTabs,
                                   detail: ["título guardado": target.identity.title, "apareció en": workspaceName(key)])
@@ -308,6 +339,68 @@ final class WindowManager {
         identities[slot] = nil
         filledSlots += 1
         return true
+    }
+
+    // MARK: - Distribución libre
+
+    /// Workspaces a los que volvió una ventana: al terminar la revisión se rehace qué ventana tapa a cuál.
+    private var returned: Set<String> = []
+    /// Workspaces donde se están subiendo las ventanas: el orden que se ve ahí todavía no es el que vale.
+    private var reorder: Set<String> = []
+
+    /// Una ventana que devTabs no acomoda: flota o su workspace tiene el tiling apagado.
+    private func isFree(_ window: WindowID) -> Bool {
+        floating.contains(window) || windowSpace[window].flatMap { trees[$0] }.map { !$0.enabled && $0.contains(window) } ?? false
+    }
+
+    private func rememberPlace(_ window: WindowID) {
+        guard isFree(window), let ax = known[window], let frame = AX.frame(ax.element), let display = display(containing: frame) else { return }
+        places[window] = FreePlace(workspace: display.key, frame: frame, on: display.frame, order: places[window]?.order ?? 0)
+    }
+
+    private func putBack(_ window: WindowID) {
+        guard dragging != window, let place = places[window], isFree(window), let ax = known[window],
+              let display = displays.first(where: { place.workspace.hasPrefix("\($0.uuid)#") }) else { return }
+        setFrameIfNeeded(ax, place.rect(on: display.frame))
+    }
+
+    /// Rehace qué ventana tapa a cuál, si cambió. Subir una ventana no alcanza: las de la app activa quedan siempre por encima de
+    /// las demás. Por eso se enfoca cada una, de atrás para adelante, y al final el foco vuelve a donde estaba si era otro lugar.
+    private func raiseInOrder(_ workspace: String) {
+        let frontToBack = Self.onScreenWindows().map(\.id)
+        let windows = backToFront(places, in: workspace).filter { known[$0] != nil && frontToBack.contains($0) }
+        guard windows != frontToBack.reversed().filter({ windows.contains($0) }) else { return }
+        let focused = focusedWindowID()
+        let steps = windows + [focused].compactMap { $0 }.filter { known[$0] != nil && !windows.contains($0) }
+        reorder.insert(workspace)
+        for (index, window) in steps.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(index)) { [weak self] in self?.focusWindow(window) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(steps.count + 1)) { [weak self] in
+            self?.reorder.remove(workspace)
+        }
+    }
+
+    /// Lo que se recuerda de las ventanas libres a la vista: su lugar, si es la primera vez que se ven ahí, y cuál tapa a cuál.
+    /// Los movimientos de después se anotan en `finishDrag`.
+    private func updatePlaces(_ visible: [String: [WindowID]], frontToBack: [WindowID]) {
+        places = places.filter { slots[$0.key] != nil || isFree($0.key) }
+        for (key, windows) in visible {
+            let free = windows.filter { isFree($0) }
+            for window in free where places[window]?.workspace != key && dragging != window { rememberPlace(window) }
+            guard !restoring, !returned.contains(key), !reorder.contains(key) else { continue }   // el orden guardado vale hasta que vuelvan todas
+            let shown = Set(free)
+            for (order, window) in frontToBack.filter({ shown.contains($0) }).enumerated() { places[window]?.order = order }
+        }
+    }
+
+    /// «Reacomodar»: además de revisar todo, las ventanas libres a la vista vuelven al último lugar donde las dejó el usuario.
+    func rearrange() {
+        refresh()
+        for display in displays where !display.isFullscreen {
+            for window in backToFront(places, in: display.key) { putBack(window) }
+            raiseInOrder(display.key)
+        }
     }
 
     /// Sólo mientras dura la restauración se llevan ventanas a otro escritorio: después, un título repetido no las mueve.
@@ -396,9 +489,10 @@ final class WindowManager {
         let floats = floating.union(slots.filter { $0.value.key == nil }.keys)
         let tracked = Set(kept.values.flatMap(\.windows)).union(floats)
         identities = identities.filter { tracked.contains($0.key) }
+        let homes = Set(places.values.map(\.workspace))
         let state = SavedState(trees: kept.mapValues(\.snapshot), floating: floats.sorted(), session: Self.session,
-                               windows: identities.map { SavedWindow(id: $0.key, identity: $0.value) }.sorted { $0.id < $1.id },
-                               desktops: desktopOrdinals.filter { kept[$0.key] != nil })
+                               windows: identities.map { SavedWindow(id: $0.key, identity: $0.value, place: places[$0.key]) }.sorted { $0.id < $1.id },
+                               desktops: desktopOrdinals.filter { kept[$0.key] != nil || homes.contains($0.key) })
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(state), data != lastSaved else { return }
@@ -527,10 +621,20 @@ final class WindowManager {
         record("mover o cambiar tamaño", draggedByMouse ? .mouse : .system, window: window, detail: frame.map { ["quedó en": $0] } ?? [:]) {
             settleDrag(window)
         }
+        if draggedByMouse {
+            rememberPlace(window)
+            save()
+        } else {
+            // La movió su app u otra herramienta y vale como lugar nuevo, salvo que haya sido macOS por un cambio de monitores.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                guard let self, !self.settling, Date().timeIntervalSince(self.settledAt) > 10, self.dragging != window else { return }
+                self.rememberPlace(window)
+            }
+        }
     }
 
     private func settleDrag(_ window: WindowID) {
-        if zoomed?.window != window, let key = windowSpace[window], let tree = trees[key], let display = displays.first(where: { $0.key == key }),
+        if zoomed?.window != window, let key = windowSpace[window], let tree = trees[key], tree.enabled, let display = displays.first(where: { $0.key == key }),
            let ax = known[window], let frame = AX.frame(ax.element) {
             if let peek = tree.adjustPeek(window, toFit: frame, area: display.area, config: config) {
                 config.accordionPadding = peek
@@ -546,6 +650,7 @@ final class WindowManager {
         Journal.write(ActivityEvent(time: Date(), action: asleep.map { $0 ? "dormir" : "despertar" } ?? "cambio de monitores", source: .system))
         if let asleep { self.asleep = asleep }
         settling = true
+        settledAt = Date()
         settleWork?.cancel()
         guard !self.asleep else { return }
         let work = DispatchWorkItem { [weak self] in
@@ -641,7 +746,8 @@ final class WindowManager {
 
     private func readWindows() {
         displays = Spaces.current()
-        let onScreen = Self.onScreenWindowIDs()
+        let frontToBack = Self.onScreenWindows().map(\.id)
+        let onScreen = Set(frontToBack)
         var seen: [WindowID: AXWindow] = [:]
         var alive: [WindowID: AXWindow] = [:]   // también las minimizadas y las de apps ocultas
         var visible: [String: [WindowID]] = [:]
@@ -685,6 +791,7 @@ final class WindowManager {
                   let tree = trees.removeValue(forKey: old) else { continue }
             trees[display.key] = tree
             for window in tree.windows { windowSpace[window] = display.key }
+            for (window, place) in places where place.workspace == old { places[window]?.workspace = display.key }
             Log.write("el workspace \(old) ahora es \(display.key)")
         }
 
@@ -748,6 +855,7 @@ final class WindowManager {
             }
         }
         expireSlots()
+        updatePlaces(visible, frontToBack: frontToBack)
         if now.timeIntervalSince(titlesRefreshedAt) > 300 {
             titlesRefreshedAt = now
             refreshTitles()
@@ -756,6 +864,8 @@ final class WindowManager {
             if let ordinal = desktopOrdinal(of: key, desktops: spaces.desktops) { desktopOrdinals[key] = ordinal }
         }
         apply()
+        for workspace in returned { raiseInOrder(workspace) }
+        returned.removeAll()
         if !inserted.isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.floatFixedSize(inserted) }
         }
@@ -779,6 +889,7 @@ final class WindowManager {
             tree.remove(window)
             windowSpace[window] = nil
             floating.insert(window)
+            places[window] = nil   // se anota de nuevo ya centrada
             placedAt[window] = Date()
             AX.setPosition(ax.element, CGPoint(x: (display.area.midX - actual.width / 2).rounded(),
                                                y: (display.area.midY - actual.height / 2).rounded()))
@@ -982,6 +1093,7 @@ final class WindowManager {
         guard let key = windowSpace[window], let tree = trees[key], let display = displays.first(where: { $0.key == key }) else { return }
         tree.setHidden(window, true)
         floating.insert(window)
+        places[window] = nil   // se anota de nuevo ya centrada
         apply()
         let a = display.area
         let target = CGRect(x: a.midX - a.width * 0.3, y: a.midY - a.height * 0.35, width: a.width * 0.6, height: a.height * 0.7).integral
@@ -1133,6 +1245,4 @@ final class WindowManager {
             return (id, pid, bounds)
         }
     }
-
-    private static func onScreenWindowIDs() -> Set<WindowID> { Set(onScreenWindows().map(\.id)) }
 }

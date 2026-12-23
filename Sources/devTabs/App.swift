@@ -162,7 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleTiling() { wm.record("tiling", .menu) { wm.toggleTiling() } }
-    @objc private func reload() { wm.record("reacomodar", .menu) { wm.refresh() } }
+    @objc private func reload() { wm.record("reacomodar", .menu) { wm.rearrange() } }
     @objc private func quit() { NSApp.terminate(nil) }
 }
 

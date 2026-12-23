@@ -38,6 +38,10 @@ Al despertar la Mac o reconectar un monitor, cada workspace conserva sus stacks 
 
 En el ícono de la barra de menú: prender o apagar el tiling, reacomodar, separación entre ventanas, la lista de atajos, abrir al iniciar sesión, registrar actividad y salir.
 
+## Distribución libre
+
+Para una distribución que no entra en el tiling (ventanas encimadas, de cualquier tamaño), apagá el tiling de ese workspace con `Control + Comando + Y` y acomodalas a mano. devTabs recuerda el lugar, el tamaño y el orden de cada una, y también los de las flotantes: vuelven así después de un reinicio, o con «Reacomodar» si un cambio de monitores las desordenó.
+
 ## Bitácora de actividad
 
 Con «Registrar actividad» prendido (viene así), devTabs anota cada acción en `~/Library/Logs/devTabs/actividad-<día>.jsonl`: qué pasó, quién lo originó (atajo, mouse, menú, macOS o devTabs), la ventana y cómo cambió la distribución. Incluye títulos de ventanas, también los de ventanas privadas. No sale de la Mac y se borra a los 14 días.
