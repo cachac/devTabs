@@ -40,7 +40,7 @@ En el ícono de la barra de menú: prender o apagar el tiling, reacomodar, separ
 
 ## Distribución libre
 
-Para una distribución que no entra en el tiling (ventanas encimadas, de cualquier tamaño), apagá el tiling de ese workspace con `Control + Comando + Y` y acomodalas a mano. devTabs recuerda el lugar, el tamaño y el orden de cada una, y también los de las flotantes: vuelven así después de un reinicio, o con «Reacomodar» si un cambio de monitores las desordenó.
+Para una distribución que no entra en el tiling (ventanas encimadas, de cualquier tamaño), apagá el tiling de ese workspace con `Control + Comando + Y` y acomodalas a mano. devTabs recuerda el lugar, el tamaño y el orden de cada una, y también los de las flotantes: vuelven así después de un reinicio, o con «Reacomodar» si un cambio de monitores las desordenó. Si una app se cierra y se vuelve a abrir antes de 5 minutos, sus ventanas flotantes vuelven a su lugar, siempre que tengan el mismo título.
 
 ## Bitácora de actividad
 

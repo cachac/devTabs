@@ -44,6 +44,10 @@ final class WindowManager {
     private var dragging: WindowID?
     /// Dónde está cada ventana que devTabs no acomoda, y dónde va la de cada lugar reservado.
     private var places: [WindowID: FreePlace] = [:]
+    /// Las flotantes que se cerraron hace poco, por si su app se vuelve a abrir.
+    private var closedFloats: [ClosedFloat] = []
+    /// De qué proceso era cada flotante: cuando se cierra ya no se le puede preguntar.
+    private var floatProcess: [WindowID: pid_t] = [:]
     private var settledAt = Date.distantPast
     /// Si no había un botón apretado, la movió su app u otra herramienta.
     private var draggedByMouse = false
@@ -392,6 +396,52 @@ final class WindowManager {
             let shown = Set(free)
             for (order, window) in frontToBack.filter({ shown.contains($0) }).enumerated() { places[window]?.order = order }
         }
+    }
+
+    /// Recuerda dónde estaba una flotante que se cerró, por si su app se reabre enseguida.
+    private func forgetFloat(_ window: WindowID, at now: Date) {
+        floating.remove(window)
+        guard let identity = identities[window], let place = places[window], let process = floatProcess[window] else { return }
+        closedFloats.append(ClosedFloat(identity: identity, process: process, place: place, closedAt: now))
+    }
+
+    /// Las flotantes de una app que se cerró y se volvió a abrir enseguida vuelven a flotar en su lugar, aunque sea otro escritorio.
+    /// Devuelve las que volvieron.
+    private func returnClosedFloats(_ visible: [String: [WindowID]], at now: Date) -> Set<WindowID> {
+        closedFloats.removeAll { $0.isExpired(at: now) }
+        guard !closedFloats.isEmpty else { return [] }
+        var back: Set<WindowID> = []
+        // De la de más adelante a la de más atrás, para que `openOrder` les devuelva el orden que tenían.
+        for closed in closedFloats.sorted(by: { $0.place.order < $1.place.order }) {
+            let candidates = visible.flatMap { key, windows in windows.map { (key: key, window: $0) } }
+            let found = candidates.first { _, window in
+                guard !back.contains(window), self.dragging != window, let ax = self.known[window],
+                      let bundle = self.identities[window]?.bundleID, bundle == closed.identity.bundleID else { return false }
+                let title = AX.string(ax.element, kAXTitleAttribute) ?? ""
+                return closed.matches(WindowIdentity(bundleID: bundle, title: title), process: ax.pid, at: now)
+            }
+            guard let found else { continue }
+            let window = found.window
+            closedFloats.removeAll { $0 == closed }
+            guard found.key == closed.place.workspace || send(window, to: closed.place.workspace) else { continue }
+            if let old = windowSpace.removeValue(forKey: window) { trees[old]?.remove(window) }
+            floating.insert(window)
+            identities[window]?.title = closed.identity.title
+            places = openOrder(closed.place.order, in: closed.place.workspace, places: places)
+            places[window] = closed.place
+            putBack(window)
+            // Muchas apps terminan de ubicar su ventana un momento después de mostrarla.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                if self?.places[window]?.frame == closed.place.frame { self?.putBack(window) }
+            }
+            returned.insert(closed.place.workspace)
+            back.insert(window)
+            var event = ActivityEvent(time: now, action: "volver a su lugar", source: .devTabs, detail: ["apareció en": workspaceName(found.key)])
+            event.window = described(window, identities)
+            event.workspace = workspaceName(closed.place.workspace)
+            Journal.write(event)
+        }
+        return back
     }
 
     /// «Reacomodar»: además de revisar todo, las ventanas libres a la vista vuelven al último lugar donde las dejó el usuario.
@@ -792,6 +842,7 @@ final class WindowManager {
             trees[display.key] = tree
             for window in tree.windows { windowSpace[window] = display.key }
             for (window, place) in places where place.workspace == old { places[window]?.workspace = display.key }
+            for index in closedFloats.indices where closedFloats[index].place.workspace == old { closedFloats[index].place.workspace = display.key }
             Log.write("el workspace \(old) ahora es \(display.key)")
         }
 
@@ -803,7 +854,9 @@ final class WindowManager {
             return all.isEmpty || all.contains(window)   // vacía: macOS no respondió, no es que se cerraron todas
         }
         // Una flotante que se cerró se olvida: si no, después de un reinicio dejaría un lugar que nadie ocupa.
-        for window in floating where alive[window] == nil && !exists(window) { floating.remove(window) }
+        for window in floating where alive[window] == nil && !exists(window) { forgetFloat(window, at: now) }
+        let back = returnClosedFloats(visible, at: now)
+        if !back.isEmpty { visible = visible.mapValues { $0.filter { !back.contains($0) } } }
         var inserted: [WindowID] = []
         for display in displays where !display.isFullscreen {
             let tree = trees[display.key] ?? newTree(display.key)
@@ -856,6 +909,8 @@ final class WindowManager {
         }
         expireSlots()
         updatePlaces(visible, frontToBack: frontToBack)
+        floatProcess = floatProcess.filter { floating.contains($0.key) }
+        for window in floating { if let ax = alive[window] { floatProcess[window] = ax.pid } }
         if now.timeIntervalSince(titlesRefreshedAt) > 300 {
             titlesRefreshedAt = now
             refreshTitles()
