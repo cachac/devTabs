@@ -72,6 +72,20 @@ final class RestoreTests: XCTestCase {
         XCTAssertNil(bestSlot(for: WindowIdentity(bundleID: "com.apple.finder", title: "Docs"), in: "A#1", slots: slots))
     }
 
+    func testAnotherWorkspaceOnlyCountsWithTheSameTitle() {
+        func warp(_ title: String) -> WindowIdentity { WindowIdentity(bundleID: "dev.warp.Warp-Stable", title: title) }
+        let slots: [WindowID: Slot] = [
+            100: Slot(identity: warp("gallito"), key: "A#1"),
+            101: Slot(identity: warp("flujo"), key: "A#3"),
+            102: Slot(identity: warp(""), key: "A#3"),
+        ]
+        XCTAssertNil(bestSlot(for: warp("flujo"), in: "A#2", slots: slots))
+        XCTAssertEqual(bestSlot(for: warp("flujo"), in: "A#2", slots: slots, anywhere: true), 101)
+        XCTAssertEqual(bestSlot(for: warp("flujo"), in: "A#1", slots: slots, anywhere: true), 101)
+        XCTAssertNil(bestSlot(for: warp("otra"), in: "A#2", slots: slots, anywhere: true))
+        XCTAssertNil(bestSlot(for: warp(""), in: "A#2", slots: slots, anywhere: true))
+    }
+
     func testWorkspacesFollowTheDesktopPositionAfterARestart() {
         let before = ["A": [5, 9, 1127], "B": [7]]
         let after = ["A": [3, 4, 6], "B": [8]]

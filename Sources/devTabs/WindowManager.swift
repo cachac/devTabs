@@ -69,9 +69,12 @@ final class WindowManager {
     /// Después de un reinicio, los lugares guardados que esperan su ventana. Ocupan su lugar en el árbol, ocultos.
     private var slots: [WindowID: Slot] = [:]
     private var filledSlots = 0
+    /// Ventanas que aparecieron durante la restauración sin un lugar para ellas: si su título cambia al terminar de cargar, se busca otra vez.
+    private var unplaced: Set<WindowID> = []
     /// Hasta cuándo una app que se abre ocupa lugares guardados; `nil` mientras devTabs espera para abrir las que faltan.
     private var restoreDeadline: Date?
     private var restoreReported = false
+    private var filledFloating = 0
     /// La ventana más nueva al vencer el plazo: macOS numera las ventanas en orden, así que las de número mayor son posteriores.
     private var lastRestoredWindow: WindowID?
     private var lastAppLaunch = Date()
@@ -104,6 +107,8 @@ final class WindowManager {
 
     private static let stateURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/devTabs/layout.json")
+    /// La distribución tal como estaba antes de la última restauración, que enseguida se pisa.
+    private static let previousURL = stateURL.deletingLastPathComponent().appendingPathComponent("layout-previous.json")
 
     /// El arranque de la Mac y el inicio de sesión: macOS numera de nuevo las ventanas y los Spaces en cada sesión.
     private static let session: String = {
@@ -125,6 +130,7 @@ final class WindowManager {
         lastSaved = data
         // Sin sesión es un archivo de una versión anterior, que no sabe de qué app es cada ventana.
         let sameSession = state.session == nil || state.session == Self.session
+        if !sameSession { try? data.write(to: Self.previousURL, options: .atomic) }
         // Sólo cuentan las ventanas de apps normales: un número viejo puede ser hoy el de una ventana del sistema.
         let regular = Set(NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.map(\.processIdentifier))
         let owners = sameSession ? Self.windowOwners().filter { regular.contains($0.value) } : [:]
@@ -150,7 +156,11 @@ final class WindowManager {
             guard let snapshot = state.trees[oldKey] else { continue }
             let ordinal = state.desktops?[oldKey]
             let key = sameSession ? oldKey : ordinal.flatMap { remappedKey(oldKey, ordinal: $0, desktops: desktops) }
-            guard let key, trees[key] == nil else { continue }
+            guard let key, trees[key] == nil else {
+                Log.write("workspace \(oldKey) descartado con \(LayoutTree(snapshot: snapshot).windows.count) ventanas: "
+                          + (key == nil ? "no encuentro su escritorio (\(ordinal.map { String($0 + 1) } ?? "sin número"))" : "su escritorio ya tiene otro"))
+                continue
+            }
             let tree = LayoutTree(snapshot: snapshot)
             var renamed: [WindowID: WindowID] = [:]
             for window in tree.windows where !existing.contains(window) { renamed[window] = reserve(window, key: key) }
@@ -205,26 +215,68 @@ final class WindowManager {
     private func claimSlot(_ window: WindowID, in key: String) -> Bool {
         guard !slots.isEmpty, let identity = identities[window] else { return false }
         if let last = lastRestoredWindow, window > last { return false }
-        guard let slot = bestSlot(for: identity, in: key, slots: slots), let target = slots[slot] else { return false }
+        guard let slot = bestSlot(for: identity, in: key, slots: slots, anywhere: restoring), let target = slots[slot] else { return false }
         if let slotKey = target.key {
+            guard trees[slotKey]?.contains(slot) == true, slotKey == key || send(window, to: slotKey) else { return false }
+            if let old = windowSpace[window] { trees[old]?.remove(window) }
             guard trees[slotKey]?.fill(slot, with: window) == true else { return false }
             windowSpace[window] = slotKey
         } else {
+            if let old = windowSpace.removeValue(forKey: window) { trees[old]?.remove(window) }
             floating.insert(window)
+            filledFloating += 1
         }
+        unplaced.remove(window)
         slots[slot] = nil
         identities[slot] = nil
         filledSlots += 1
         return true
     }
 
-    /// Pasado el plazo se descartan los lugares de apps que no volvieron o que se abrieron después. Los de apps que ya estaban
-    /// siguen esperando: su ventana puede estar en un escritorio que todavía no se miró.
+    /// Sólo mientras dura la restauración se llevan ventanas a otro escritorio: después, un título repetido no las mueve.
+    private var restoring: Bool { !slots.isEmpty && restoreDeadline.map { Date() <= $0 } ?? true }
+
+    /// Lleva una ventana al escritorio de otro workspace y espera a que llegue. Para cambiar de monitor primero hay que ponerla
+    /// sobre él: macOS la pasa al escritorio que ese monitor muestra.
+    private func send(_ window: WindowID, to key: String) -> Bool {
+        func wait(_ arrived: () -> Bool) -> Bool {
+            for _ in 0..<25 {
+                if arrived() { return true }
+                usleep(20_000)
+            }
+            return arrived()
+        }
+        let parts = key.split(separator: "#")
+        guard parts.count == 2, let space = Int(parts[1]), let ax = known[window],
+              let target = displays.first(where: { $0.uuid == parts[0] }) else { return false }
+        if let frame = AX.frame(ax.element), display(containing: frame)?.uuid != target.uuid {
+            placedAt[window] = Date()
+            AX.setPosition(ax.element, target.area.origin)
+            guard wait({ Spaces.space(of: window) == target.spaceID }) else { return false }
+        }
+        if Spaces.space(of: window) != space { Spaces.move(window, to: space) }
+        let arrived = wait { Spaces.space(of: window) == space }
+        Log.write("ventana \(window) \(arrived ? "llevada" : "no se pudo llevar") a su escritorio \(key)")
+        return arrived
+    }
+
+    /// Las apps con ventanas que ya existían al vencer el plazo y todavía no se acomodaron: están en un escritorio que no se miró.
+    private func appsWithUnseenWindows(upTo last: WindowID) -> Set<String> {
+        let bundles = Dictionary((regularApps ?? []).filter { !$0.isTerminated }.map { ($0.processIdentifier, $0.bundleIdentifier) },
+                                 uniquingKeysWith: { first, _ in first })
+        return Set(Self.windowOwners().compactMap { window, pid in
+            guard window <= last, windowSpace[window] == nil, !floating.contains(window), let bundle = bundles[pid] ?? nil,
+                  Spaces.space(of: window) != nil else { return nil }
+            return bundle
+        })
+    }
+
+    /// Pasado el plazo se descartan los lugares que ya no tienen quién los ocupe: los de apps sin ninguna ventana por acomodar.
     private func expireSlots() {
         guard let deadline = restoreDeadline, Date() > deadline, !slots.isEmpty else { return }
         if lastRestoredWindow == nil { lastRestoredWindow = Self.existingWindowIDs().max() ?? 0 }
-        let waiting = Set((regularApps ?? []).filter { !$0.isTerminated && ($0.launchDate ?? .distantPast) <= deadline }
-            .compactMap(\.bundleIdentifier))
+        unplaced.removeAll()
+        let waiting = appsWithUnseenWindows(upTo: lastRestoredWindow ?? 0)
         var dropped = 0
         for (slot, target) in slots where !waiting.contains(target.identity.bundleID) {
             if let key = target.key { trees[key]?.remove(slot) }
@@ -234,7 +286,7 @@ final class WindowManager {
         }
         guard !restoreReported else { return }
         restoreReported = true
-        Log.write("restauración: \(filledSlots) ventanas en su lugar, \(dropped) lugares descartados, \(slots.count) siguen esperando")
+        Log.write("restauración: \(filledSlots) ventanas en su lugar (\(filledFloating) flotantes), \(dropped) lugares descartados, \(slots.count) siguen esperando")
     }
 
     /// Los títulos de ahora, para reconocer mejor cada ventana después de un reinicio.
@@ -535,8 +587,10 @@ final class WindowManager {
         func exists(_ window: WindowID) -> Bool {
             let all = allWindows ?? Self.existingWindowIDs()
             allWindows = all
-            return all.contains(window)
+            return all.isEmpty || all.contains(window)   // vacía: macOS no respondió, no es que se cerraron todas
         }
+        // Una flotante que se cerró se olvida: si no, después de un reinicio dejaría un lugar que nadie ocupa.
+        for window in floating where alive[window] == nil && !exists(window) { floating.remove(window) }
         var inserted: [WindowID] = []
         for display in displays where !display.isFullscreen {
             let tree = trees[display.key] ?? newTree(display.key)
@@ -562,6 +616,12 @@ final class WindowManager {
             for window in here where tree.hidden.contains(window) && !floating.contains(window) {
                 tree.setHidden(window, false)
             }
+            for window in here where unplaced.contains(window) && tree.contains(window) && restoring {
+                guard let ax = seen[window], let title = AX.string(ax.element, kAXTitleAttribute),
+                      title != identities[window]?.title else { continue }
+                identities[window]?.title = title
+                _ = claimSlot(window, in: display.key)
+            }
             for window in here where !floating.contains(window) && !tree.contains(window) {
                 if let old = windowSpace[window], old != display.key {
                     trees[old]?.remove(window)
@@ -578,6 +638,7 @@ final class WindowManager {
                 tree.insert(window, focused: anchor, area: display.area, config: config)
                 windowSpace[window] = display.key
                 inserted.append(window)
+                if restoring { unplaced.insert(window) }
             }
         }
         expireSlots()

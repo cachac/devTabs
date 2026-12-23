@@ -21,11 +21,15 @@ public struct Slot: Equatable, Sendable {
 }
 
 /// El lugar para una ventana que acaba de aparecer en el workspace `key`: uno de su app, en ese workspace o flotante. Gana el del
-/// mismo título, después el del mismo workspace y, si empatan, el que se guardó primero (el número más bajo).
-public func bestSlot(for identity: WindowIdentity, in key: String, slots: [WindowID: Slot]) -> WindowID? {
+/// mismo título, después el del mismo workspace y, si empatan, el que se guardó primero (el número más bajo). Con `anywhere` también
+/// vale el de otro workspace, sólo si el título es el mismo.
+public func bestSlot(for identity: WindowIdentity, in key: String, slots: [WindowID: Slot], anywhere: Bool = false) -> WindowID? {
     func score(_ slot: Slot) -> Int { (slot.identity.title == identity.title ? 2 : 0) + (slot.key == key ? 1 : 0) }
+    func reachable(_ slot: Slot) -> Bool {
+        slot.key == key || slot.key == nil || (anywhere && !identity.title.isEmpty && slot.identity.title == identity.title)
+    }
     return slots
-        .filter { $0.value.identity.bundleID == identity.bundleID && ($0.value.key == key || $0.value.key == nil) }
+        .filter { $0.value.identity.bundleID == identity.bundleID && reachable($0.value) }
         .max { (score($0.value), $1.key) < (score($1.value), $0.key) }?.key
 }
 

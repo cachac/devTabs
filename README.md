@@ -30,7 +30,7 @@ Un punto naranja en una pestaña de atrás avisa que su ventana cambió de títu
 
 Vuelven los stacks, los acordeones, los tamaños y las ventanas flotantes de todo lo que siga abierto.
 
-Después de reiniciar la Mac o cerrar sesión, cada ventana vuelve a su lugar: el mismo escritorio de su monitor, su stack o acordeón, o flotando. devTabs espera a que macOS termine de reabrir las apps y abre las que falten. Las ventanas que aparecen en esos primeros minutos ocupan los lugares guardados de su app; las que se abren después entran como nuevas. Funciona mejor si devTabs se abre al iniciar sesión (opción «Abrir al iniciar sesión» del menú).
+Después de reiniciar la Mac o cerrar sesión, cada ventana vuelve a su lugar: el mismo escritorio de su monitor, su stack o acordeón, o flotando. devTabs espera a que macOS termine de reabrir las apps y abre las que falten. Las ventanas que aparecen en esos primeros minutos ocupan los lugares guardados de su app (si macOS reabrió una en otro escritorio y conserva el título, devTabs la lleva al suyo); las que se abren después entran como nuevas. Funciona mejor si devTabs se abre al iniciar sesión (opción «Abrir al iniciar sesión» del menú).
 
 Al despertar la Mac o reconectar un monitor, cada workspace conserva sus stacks y acordeones.
 

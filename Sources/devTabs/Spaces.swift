@@ -30,6 +30,21 @@ enum Spaces {
         return list.first?.intValue
     }
 
+    /// Pide llevar una ventana, también de otra app, a otro Space. Desde macOS 26 la función de antes no hace nada con ventanas
+    /// ajenas y hay que usar esta operación privada. Es asíncrona: `space(of:)` dice cuándo llegó.
+    static func move(_ window: UInt32, to space: Int) {
+        typealias InitFn = @convention(c) (AnyObject, Selector, NSArray, UInt64) -> Unmanaged<AnyObject>?
+        let initialize = NSSelectorFromString("initWithWindows:spaceID:")
+        let perform = NSSelectorFromString("performWithWMBridgeDelegate")
+        guard let type = NSClassFromString("SLSBridgedMoveWindowsToManagedSpaceOperation") as? NSObject.Type,
+              type.instancesRespond(to: initialize), type.instancesRespond(to: perform),
+              let method = class_getMethodImplementation(type, initialize),
+              let blank = (type as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue(),
+              let operation = unsafeBitCast(method, to: InitFn.self)(blank, initialize, [NSNumber(value: window)], UInt64(space))?
+                  .takeUnretainedValue() else { return }
+        _ = operation.perform(perform)
+    }
+
     /// Todos los Spaces que existen, en todos los monitores, y los escritorios de cada monitor en el orden de Mission Control (sin
     /// los de pantalla completa), con el monitor en mayúsculas. Vacíos si no se pudo saber.
     static func managed() -> (live: Set<Int>, desktops: [String: [Int]]) {
